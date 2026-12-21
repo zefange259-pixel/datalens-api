@@ -73,7 +73,15 @@ class DataLensApiTests(unittest.TestCase):
     def test_health_and_root(self) -> None:
         r_root = self.client.get("/")
         self.assertEqual(r_root.status_code, 200)
-        self.assertEqual(r_root.json()["docs"], "/docs")
+        self.assertIn("text/html", r_root.headers["content-type"])
+        self.assertIn("DataLens Studio", r_root.text)
+
+        r_js = self.client.get("/static/app.js")
+        self.assertEqual(r_js.status_code, 200)
+
+        r_info = self.client.get("/api/v1/info")
+        self.assertEqual(r_info.status_code, 200)
+        self.assertEqual(r_info.json()["docs"], "/docs")
 
         r_health = self.client.get("/api/v1/health")
         self.assertEqual(r_health.status_code, 200)

@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DataLens Studio — 数据分析可视化平台</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo">DL</div>
+        <div>
+          <div class="brand-title">DataLens</div>
+          <div class="brand-sub">数据分析工作台</div>
+        </div>
+      </div>
+
+      <div class="sidebar-actions">
+        <label class="dropzone" id="dropzone" for="file-input">
+          <input type="file" id="file-input" accept=".csv,.tsv,.xlsx" hidden />
+          <div class="dropzone-icon">↑</div>
+          <div class="dropzone-text">点击或拖拽上传文件</div>
+          <div class="dropzone-hint">支持 CSV / TSV / XLSX</div>
+        </label>
+        <input type="text" id="sheet-input" class="input-sm" placeholder="Excel Sheet 名称（可选）" />
+        <button id="btn-load-sample" class="btn btn-primary btn-block">加载示例数据</button>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="section-header">
+          <span>已上传数据集</span>
+          <span id="dataset-count" class="count-pill">0</span>
+        </div>
+        <div id="dataset-list" class="dataset-list">
+          <div class="empty-hint">暂无数据集</div>
+        </div>
+      </div>
+
+      <div class="sidebar-footer">
+        <a href="/docs" target="_blank" rel="noopener">Swagger API 文档 ↗</a>
+        <a href="/redoc" target="_blank" rel="noopener">ReDoc ↗</a>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <h1 id="active-title">欢迎使用 DataLens Studio</h1>
+          <p id="active-subtitle" class="muted">上传 CSV / TSV / XLSX 文件或加载内置示例数据开始分析</p>
+        </div>
+        <div class="topbar-actions" id="topbar-actions" style="display: none;">
+          <span id="active-format" class="badge">CSV</span>
+          <button id="btn-delete-active" class="btn btn-danger-outline btn-sm">删除数据集</button>
+        </div>
+      </header>
+
+      <div id="toast-container" class="toast-container"></div>
+
+      <!-- Empty Welcome State -->
+      <section id="welcome-panel" class="welcome-panel">
+        <div class="welcome-card">
+          <h2>一站式数据分析 API 与可视化界面</h2>
+          <p>无需编写代码，即可在浏览器中完成数据上传、清洗、统计汇总、异常检测与多格式报告导出。</p>
+          <div class="feature-grid">
+            <div class="feature-item">
+              <div class="feature-title">多格式解析</div>
+              <div class="feature-desc">自动识别 CSV / TSV / XLSX 并推断列类型</div>
+            </div>
+            <div class="feature-item">
+              <div class="feature-title">智能清洗</div>
+              <div class="feature-desc">去空白、去空行、去重及 7 种缺失值策略</div>
+            </div>
+            <div class="feature-item">
+              <div class="feature-title">统计与热力图</div>
+              <div class="feature-desc">数值箱线图、分类柱状图与相关性矩阵</div>
+            </div>
+            <div class="feature-item">
+              <div class="feature-title">异常检测</div>
+              <div class="feature-desc">IQR / Z-score / MAD 可视化散点标注</div>
+            </div>
+          </div>
+          <button id="btn-welcome-sample" class="btn btn-primary btn-lg">立即加载销售示例数据体验</button>
+        </div>
+      </section>
+
+      <!-- Active Workspace -->
+      <section id="workspace" style="display: none;">
+        <!-- KPI Row -->
+        <div class="kpi-grid" id="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label">总行数</div>
+            <div class="kpi-value" id="kpi-rows">-</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">总列数</div>
+            <div class="kpi-value" id="kpi-cols">-</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">重复行</div>
+            <div class="kpi-value" id="kpi-dups">-</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">缺失率</div>
+            <div class="kpi-value" id="kpi-missing">-</div>
+          </div>
+        </div>
+
+        <!-- Tabs -->
+        <nav class="tabs" id="tabs">
+          <button class="tab active" data-tab="overview">概览与预览</button>
+          <button class="tab" data-tab="clean">数据清洗</button>
+          <button class="tab" data-tab="summary">统计汇总</button>
+          <button class="tab" data-tab="anomalies">异常检测</button>
+          <button class="tab" data-tab="export">报告导出</button>
+        </nav>
+
+        <!-- Tab: Overview -->
+        <div class="tab-panel active" id="panel-overview">
+          <div class="card">
+            <div class="card-header">
+              <h3>列结构与类型推断</h3>
+            </div>
+            <div class="table-wrap">
+              <table id="schema-table">
+                <thead>
+                  <tr>
+                    <th>列名</th>
+                    <th>推断类型</th>
+                    <th>非空数</th>
+                    <th>缺失数</th>
+                    <th>缺失率</th>
+                    <th>唯一值数</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>数据预览</h3>
+              <div class="inline-controls">
+                <input type="text" id="preview-search" class="input-sm" placeholder="筛选当前预览行..." />
+                <select id="preview-limit" class="input-sm">
+                  <option value="10">10 行</option>
+                  <option value="25" selected>25 行</option>
+                  <option value="50">50 行</option>
+                  <option value="100">100 行</option>
+                </select>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table id="preview-table">
+                <thead></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab: Clean -->
+        <div class="tab-panel" id="panel-clean">
+          <div class="card">
+            <div class="card-header">
+              <h3>清洗策略配置</h3>
+            </div>
+            <form id="clean-form" class="clean-form">
+              <div class="checkbox-row">
+                <label class="checkbox-label"><input type="checkbox" id="opt-trim" checked /> 去除单元格首尾空白</label>
+                <label class="checkbox-label"><input type="checkbox" id="opt-empty" checked /> 删除完全空行</label>
+                <label class="checkbox-label"><input type="checkbox" id="opt-dups" checked /> 删除重复行</label>
+                <label class="checkbox-label"><input type="checkbox" id="opt-save-new" checked /> 另存为新数据集（保留原数据）</label>
+              </div>
+
+              <div class="form-grid">
+                <div class="form-group">
+                  <label for="opt-missing">缺失值处理策略</label>
+                  <select id="opt-missing" class="input">
+                    <option value="keep">保留缺失值 (keep)</option>
+                    <option value="drop_rows">删除含缺失值的行 (drop_rows)</option>
+                    <option value="fill_median" selected>中位数填充 (fill_median)</option>
+                    <option value="fill_mean">均值填充 (fill_mean)</option>
+                    <option value="fill_mode">众数填充 (fill_mode)</option>
+                    <option value="fill_zero">填充为 0 / unknown (fill_zero)</option>
+                    <option value="fill_value">自定义固定值 (fill_value)</option>
+                  </select>
+                </div>
+                <div class="form-group" id="fill-value-group" style="display: none;">
+                  <label for="opt-fill-value">自定义填充值</label>
+                  <input type="text" id="opt-fill-value" class="input" placeholder="例如：0 或 N/A" />
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label>选择要删除的列（可选）</label>
+                <div id="drop-cols-container" class="chip-grid"></div>
+              </div>
+
+              <div class="form-actions">
+                <button type="submit" class="btn btn-primary">执行数据清洗</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="card" id="clean-result-card" style="display: none;">
+            <div class="card-header">
+              <h3>清洗执行报告</h3>
+            </div>
+            <div id="clean-result-body"></div>
+          </div>
+        </div>
+
+        <!-- Tab: Summary -->
+        <div class="tab-panel" id="panel-summary">
+          <div id="summary-columns-grid" class="stats-grid"></div>
+          <div class="card" id="corr-card" style="display: none;">
+            <div class="card-header">
+              <h3>数值列相关性热力图（Pearson）</h3>
+              <span class="muted small">蓝色正相关 · 红色负相关</span>
+            </div>
+            <div id="corr-heatmap" class="heatmap-wrap"></div>
+          </div>
+        </div>
+
+        <!-- Tab: Anomalies -->
+        <div class="tab-panel" id="panel-anomalies">
+          <div class="card">
+            <div class="card-header">
+              <h3>异常值检测参数</h3>
+            </div>
+            <form id="anomaly-form" class="anomaly-form">
+              <div class="form-grid">
+                <div class="form-group">
+                  <label for="anom-method">检测算法</label>
+                  <select id="anom-method" class="input">
+                    <option value="iqr" selected>IQR 四分位距 (默认阈值 1.5)</option>
+                    <option value="zscore">Z-score 标准分数 (默认阈值 3.0)</option>
+                    <option value="modified_zscore">Modified Z-score / MAD (默认阈值 3.5)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="anom-threshold">自定义阈值（留空使用默认值）</label>
+                  <input type="number" step="0.1" min="0.1" id="anom-threshold" class="input" placeholder="自动" />
+                </div>
+                <div class="form-group">
+                  <label for="anom-column">目标数值列</label>
+                  <select id="anom-column" class="input">
+                    <option value="">全部数值列</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-actions">
+                <button type="submit" class="btn btn-primary">运行异常检测</button>
+              </div>
+            </form>
+          </div>
+
+          <div id="anomaly-results" style="display: none;">
+            <div class="card">
+              <div class="card-header">
+                <h3>各列异常汇总与边界</h3>
+                <span id="anomaly-badge" class="badge badge-warn"></span>
+              </div>
+              <div id="anomaly-summary-grid" class="bounds-grid"></div>
+            </div>
+
+            <div class="card" id="anomaly-chart-card" style="display: none;">
+              <div class="card-header">
+                <h3 id="anomaly-chart-title">异常点分布图</h3>
+                <span class="muted small">蓝色为正常值 · 红色为异常值</span>
+              </div>
+              <div id="anomaly-chart" class="chart-wrap"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>异常记录明细</h3>
+              </div>
+              <div class="table-wrap">
+                <table id="anomaly-table">
+                  <thead>
+                    <tr>
+                      <th>行索引</th>
+                      <th>列名</th>
+                      <th>异常值</th>
+                      <th>偏离评分</th>
+                      <th>判定原因</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab: Export -->
+        <div class="tab-panel" id="panel-export">
+          <div class="card">
+            <div class="card-header">
+              <h3>导出数据与分析报告</h3>
+            </div>
+            <div class="export-options">
+              <label class="checkbox-label">
+                <input type="checkbox" id="export-include-anomalies" checked /> 在报告中包含异常检测结果
+              </label>
+              <select id="export-anomaly-method" class="input-sm">
+                <option value="iqr">IQR</option>
+                <option value="zscore">Z-score</option>
+                <option value="modified_zscore">Modified Z-score</option>
+              </select>
+            </div>
+            <div class="export-grid">
+              <div class="export-card">
+                <div class="export-title">CSV 数据文件</div>
+                <p>导出当前（或清洗后的）原始表格数据，UTF-8 编码。</p>
+                <button class="btn btn-outline" data-export="csv">下载 CSV</button>
+              </div>
+              <div class="export-card">
+                <div class="export-title">JSON 结构化报告</div>
+                <p>包含完整统计汇总、相关性矩阵与异常明细，适合程序集成。</p>
+                <button class="btn btn-outline" data-export="json">下载 JSON</button>
+              </div>
+              <div class="export-card">
+                <div class="export-title">Markdown 报告</div>
+                <p>适合直接粘贴到 GitHub、Notion 或技术文档中分享。</p>
+                <button class="btn btn-outline" data-export="markdown">下载 Markdown</button>
+              </div>
+              <div class="export-card">
+                <div class="export-title">HTML 独立报告</div>
+                <p>自带美观排版的单文件网页报告，双击即可在浏览器打开。</p>
+                <button class="btn btn-primary" data-export="html">下载 HTML</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

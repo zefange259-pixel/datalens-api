@@ -7,7 +7,8 @@ from typing import Annotated
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
 
 from app.analyzer import summarize_dataset
 from app.anomaly import detect_anomalies
@@ -49,12 +50,22 @@ app.add_middleware(
 )
 
 
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
 def _safe_filename(name: str) -> str:
     return Path(name).name.replace('"', "").replace("\r", "").replace("\n", "") or "dataset"
 
 
-@app.get("/", tags=["General"])
-def root() -> dict[str, str]:
+@app.get("/", include_in_schema=False)
+def root() -> FileResponse:
+    """Serve the DataLens Studio web dashboard."""
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/api/v1/info", tags=["General"])
+def info() -> dict[str, str]:
     """Service overview and documentation links."""
     return {
         "service": settings.app_name,

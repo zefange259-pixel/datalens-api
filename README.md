@@ -20,6 +20,7 @@
   - 数值列之间的 Pearson 相关系数矩阵
 - **异常值检测**：支持 `iqr`（四分位距）、`zscore`（标准分数）、`modified_zscore`（MAD 修正 Z 分数）三种方法及自定义阈值。
 - **多格式导出**：一键导出清洗后的 `csv`，或包含统计汇总与异常检测结果的 `json`、`markdown`、`html` 报告。
+- **可视化前端界面（DataLens Studio）**：内置零构建 Web 控制台（拖拽上传、示例数据加载、数据清洗配置、数值箱线图、分类柱状图、Pearson 相关性热力图、异常点分布散点图与一键报告导出），无外部 CDN 依赖。
 - **开箱即用**：内置 `samples/sales_sample.csv` 示例数据集，含 Dockerfile 与完整测试套件。
 
 ## 快速开始
@@ -42,7 +43,8 @@ pip install -r requirements.txt
 uvicorn app.main:app --reload
 ```
 
-启动后访问交互式 API 文档：
+启动后打开浏览器访问：
+- **可视化工作台 (DataLens Studio)**: `http://127.0.0.1:8000/`
 - Swagger UI: `http://127.0.0.1:8000/docs`
 - ReDoc: `http://127.0.0.1:8000/redoc`
 

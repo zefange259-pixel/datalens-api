@@ -3,16 +3,25 @@
 from __future__ import annotations
 
 import math
-from collections import Counter
+from collections import Counter, defaultdict
+from datetime import datetime
 
 import numpy as np
 
 from app.models import (
+    AggFunc,
     CategoricalStats,
     ColumnSummary,
     CorrelationMatrix,
+    GroupByBucket,
+    GroupByRequest,
+    GroupByResponse,
     NumericStats,
     SummaryResponse,
+    TimeGranularity,
+    TimeseriesPoint,
+    TimeseriesRequest,
+    TimeseriesResponse,
     ValueFrequency,
 )
 from app.parser import infer_column_type, is_missing, to_float
@@ -188,4 +197,143 @@ def summarize_dataset(
         missing_pct=missing_pct,
         columns=column_summaries,
         correlations=correlations,
+    )
+
+
+def _aggregate(values: list[float], agg: AggFunc) -> float:
+    if agg == "count":
+        return float(len(values))
+    if not values:
+        return 0.0
+    arr = np.array(values, dtype=float)
+    if agg == "sum":
+        return float(np.sum(arr))
+    if agg == "mean":
+        return float(np.mean(arr))
+    if agg == "median":
+        return float(np.median(arr))
+    if agg == "min":
+        return float(np.min(arr))
+    if agg == "max":
+        return float(np.max(arr))
+    return float(np.sum(arr))
+
+
+def compute_groupby(
+    dataset_id: str,
+    headers: list[str],
+    rows: list[dict[str, str]],
+    request: GroupByRequest,
+) -> GroupByResponse:
+    """Group rows by a column and aggregate a numeric metric."""
+    if request.group_by not in headers:
+        raise ValueError(f"Column '{request.group_by}' not found.")
+    if request.metric_column not in headers:
+        raise ValueError(f"Column '{request.metric_column}' not found.")
+
+    grouped: dict[str, list[float]] = defaultdict(list)
+    row_counts: dict[str, int] = defaultdict(int)
+    for row in rows:
+        raw_key = row.get(request.group_by, "").strip()
+        key = "(missing)" if is_missing(raw_key) else raw_key
+        row_counts[key] += 1
+        val = to_float(row.get(request.metric_column, ""))
+        if val is not None:
+            grouped[key].append(val)
+
+    raw_buckets: list[tuple[str, float, int]] = []
+    for key, cnt in row_counts.items():
+        val = _aggregate(grouped.get(key, []), request.agg)
+        raw_buckets.append((key, round(val, 4), cnt))
+
+    raw_buckets.sort(key=lambda b: b[1], reverse=True)
+    total_val = sum(b[1] for b in raw_buckets) if request.agg in ("sum", "count") else 0.0
+    limited = raw_buckets[: request.limit]
+
+    buckets = [
+        GroupByBucket(
+            group=k,
+            value=v,
+            row_count=cnt,
+            pct_of_total=round((v / total_val) * 100, 2) if total_val else 0.0,
+        )
+        for k, v, cnt in limited
+    ]
+    return GroupByResponse(
+        dataset_id=dataset_id,
+        group_by=request.group_by,
+        metric_column=request.metric_column,
+        agg=request.agg,
+        total_groups=len(raw_buckets),
+        buckets=buckets,
+    )
+
+
+def _parse_date(text: str) -> datetime | None:
+    cleaned = text.strip().replace("Z", "")
+    for fmt in (
+        "%Y-%m-%d",
+        "%Y/%m/%d",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%Y-%m-%dT%H:%M",
+        "%d-%m-%Y",
+        "%m/%d/%Y",
+    ):
+        try:
+            return datetime.strptime(cleaned, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _bucket_date(dt: datetime, granularity: TimeGranularity) -> str:
+    if granularity == "month":
+        return dt.strftime("%Y-%m")
+    if granularity == "week":
+        iso = dt.isocalendar()
+        return f"{iso.year}-W{iso.week:02d}"
+    return dt.strftime("%Y-%m-%d")
+
+
+def compute_timeseries(
+    dataset_id: str,
+    headers: list[str],
+    rows: list[dict[str, str]],
+    request: TimeseriesRequest,
+) -> TimeseriesResponse:
+    """Aggregate a numeric metric over a datetime column."""
+    if request.date_column not in headers:
+        raise ValueError(f"Column '{request.date_column}' not found.")
+    if request.metric_column not in headers:
+        raise ValueError(f"Column '{request.metric_column}' not found.")
+
+    buckets: dict[str, list[float]] = defaultdict(list)
+    counts: dict[str, int] = defaultdict(int)
+    for row in rows:
+        dt = _parse_date(row.get(request.date_column, ""))
+        if dt is None:
+            continue
+        period = _bucket_date(dt, request.granularity)
+        counts[period] += 1
+        val = to_float(row.get(request.metric_column, ""))
+        if val is not None:
+            buckets[period].append(val)
+
+    points = [
+        TimeseriesPoint(
+            period=period,
+            value=round(_aggregate(buckets.get(period, []), request.agg), 4),
+            row_count=counts[period],
+        )
+        for period in sorted(counts.keys())
+    ]
+    return TimeseriesResponse(
+        dataset_id=dataset_id,
+        date_column=request.date_column,
+        metric_column=request.metric_column,
+        agg=request.agg,
+        granularity=request.granularity,
+        points=points,
     )

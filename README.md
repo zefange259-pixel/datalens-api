@@ -63,12 +63,19 @@ docker run -p 8000:8000 datalens-api
 | `POST` | `/api/v1/datasets/upload` | 上传 `.csv` / `.tsv` / `.xlsx` 文件（Excel 可传 `?sheet=名称`） |
 | `POST` | `/api/v1/datasets/load-sample` | 一键加载内置销售示例数据 |
 | `GET` | `/api/v1/datasets` | 列出所有数据集 |
-| `GET` | `/api/v1/datasets/{id}?limit=10` | 获取元数据与数据预览 |
+| `GET` | `/api/v1/datasets/{id}?offset=0&limit=10&search=&sort_by=&sort_dir=asc` | 获取元数据与分页/全量检索/排序预览 |
 | `DELETE` | `/api/v1/datasets/{id}` | 删除数据集 |
-| `POST` | `/api/v1/datasets/{id}/clean` | 执行数据清洗并返回清洗报告 |
+| `POST` | `/api/v1/datasets/{id}/clean` | 执行数据清洗（含按列策略与异常值 `clip`/`drop`）并返回清洗报告 |
 | `GET` | `/api/v1/datasets/{id}/summary` | 获取统计汇总与相关性矩阵 |
+| `POST` | `/api/v1/datasets/{id}/groupby` | 分组聚合分析（支持 `sum`/`mean`/`median`/`min`/`max`/`count`） |
+| `POST` | `/api/v1/datasets/{id}/timeseries` | 时间序列趋势聚合（按 `day`/`week`/`month`） |
 | `POST` | `/api/v1/datasets/{id}/anomalies` | 执行异常值检测 |
-| `GET` | `/api/v1/datasets/{id}/export?format=html` | 导出 `csv` / `json` / `markdown` / `html` |
+| `GET` | `/api/v1/datasets/{id}/export?format=html` | 导出 `csv` / `json` / `markdown` / 内嵌 SVG 图表的 `html` 报告 |
+
+### 可选安全配置（环境变量）
+
+- `DATALENS_API_KEY`：设置后，所有 `/api/v1/datasets*` 接口需携带 `X-API-Key` 请求头校验（默认不启用，方便本地直接使用）。
+- `DATALENS_CORS_ORIGINS`：逗号分隔的 CORS 白名单（默认 `*`）。
 
 ## 使用示例
 

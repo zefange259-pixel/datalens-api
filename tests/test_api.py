@@ -199,6 +199,83 @@ class DataLensApiTests(unittest.TestCase):
         )
         self.assertEqual(r_empty.status_code, 400)
 
+    def test_pagination_search_sort_groupby_timeseries_and_html_svgs(self) -> None:
+        r = self.client.post("/api/v1/datasets/load-sample")
+        ds_id = r.json()["dataset_id"]
+
+        # Clean with median fill
+        r_clean = self.client.post(
+            f"/api/v1/datasets/{ds_id}/clean",
+            json={
+                "drop_duplicates": True,
+                "trim_whitespace": True,
+                "drop_empty_rows": True,
+                "missing_strategy": "fill_median",
+                "outlier_action": "none",
+                "save_as_new": True,
+            },
+        )
+        self.assertEqual(r_clean.status_code, 200)
+        cleaned_id = r_clean.json()["dataset_id"]
+
+        # Pagination, search, and sort
+        r_page = self.client.get(f"/api/v1/datasets/{cleaned_id}?offset=5&limit=5&sort_by=revenue&sort_dir=desc")
+        self.assertEqual(r_page.status_code, 200)
+        page = r_page.json()
+        self.assertEqual(page["total_filtered"], 20)
+        self.assertEqual(len(page["preview"]), 5)
+
+        r_search = self.client.get(f"/api/v1/datasets/{cleaned_id}?search=electronics")
+        self.assertEqual(r_search.status_code, 200)
+        self.assertEqual(r_search.json()["total_filtered"], 8)
+
+        # Group By
+        r_gb = self.client.post(
+            f"/api/v1/datasets/{cleaned_id}/groupby",
+            json={"group_by": "region", "metric_column": "revenue", "agg": "sum"},
+        )
+        self.assertEqual(r_gb.status_code, 200)
+        gb = r_gb.json()
+        self.assertEqual(gb["total_groups"], 4)
+        self.assertEqual(gb["buckets"][0]["group"], "East")
+
+        # Timeseries
+        r_ts = self.client.post(
+            f"/api/v1/datasets/{cleaned_id}/timeseries",
+            json={"date_column": "order_date", "metric_column": "revenue", "agg": "sum", "granularity": "week"},
+        )
+        self.assertEqual(r_ts.status_code, 200)
+        self.assertGreaterEqual(len(r_ts.json()["points"]), 2)
+
+        # HTML report contains embedded SVGs and heatmap
+        r_html = self.client.get(f"/api/v1/datasets/{cleaned_id}/export?format=html")
+        self.assertEqual(r_html.status_code, 200)
+        self.assertIn("<svg", r_html.text)
+        self.assertIn("Correlation Matrix", r_html.text)
+        self.assertIn("Distribution &amp; Outliers", r_html.text)
+
+    def test_advanced_cleaning_column_strategies_and_outlier_clip(self) -> None:
+        r = self.client.post("/api/v1/datasets/load-sample")
+        ds_id = r.json()["dataset_id"]
+
+        r_clean = self.client.post(
+            f"/api/v1/datasets/{ds_id}/clean",
+            json={
+                "drop_duplicates": True,
+                "trim_whitespace": True,
+                "drop_empty_rows": True,
+                "missing_strategy": "keep",
+                "column_strategies": {"discount_pct": "fill_zero", "customer_rating": "fill_median"},
+                "outlier_action": "clip",
+                "outlier_method": "iqr",
+                "save_as_new": True,
+            },
+        )
+        self.assertEqual(r_clean.status_code, 200)
+        report = r_clean.json()
+        self.assertGreaterEqual(report["missing_values_filled"], 2)
+        self.assertGreaterEqual(report["outliers_handled"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

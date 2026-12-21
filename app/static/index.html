@@ -114,6 +114,7 @@
           <button class="tab active" data-tab="overview">概览与预览</button>
           <button class="tab" data-tab="clean">数据清洗</button>
           <button class="tab" data-tab="summary">统计汇总</button>
+          <button class="tab" data-tab="explore">探索分析</button>
           <button class="tab" data-tab="anomalies">异常检测</button>
           <button class="tab" data-tab="export">报告导出</button>
         </nav>
@@ -143,14 +144,14 @@
 
           <div class="card">
             <div class="card-header">
-              <h3>数据预览</h3>
+              <h3>数据预览 <span id="preview-total-label" class="muted small"></span></h3>
               <div class="inline-controls">
-                <input type="text" id="preview-search" class="input-sm" placeholder="筛选当前预览行..." />
+                <input type="text" id="preview-search" class="input-sm" placeholder="全量检索关键词..." />
                 <select id="preview-limit" class="input-sm">
-                  <option value="10">10 行</option>
-                  <option value="25" selected>25 行</option>
-                  <option value="50">50 行</option>
-                  <option value="100">100 行</option>
+                  <option value="10">10 行/页</option>
+                  <option value="25" selected>25 行/页</option>
+                  <option value="50">50 行/页</option>
+                  <option value="100">100 行/页</option>
                 </select>
               </div>
             </div>
@@ -159,6 +160,11 @@
                 <thead></thead>
                 <tbody></tbody>
               </table>
+            </div>
+            <div class="pager" id="preview-pager">
+              <button class="btn btn-outline btn-sm" id="btn-prev-page">上一页</button>
+              <span id="page-indicator" class="muted small">第 1 页</span>
+              <button class="btn btn-outline btn-sm" id="btn-next-page">下一页</button>
             </div>
           </div>
         </div>
@@ -179,7 +185,7 @@
 
               <div class="form-grid">
                 <div class="form-group">
-                  <label for="opt-missing">缺失值处理策略</label>
+                  <label for="opt-missing">缺失值处理策略（全局）</label>
                   <select id="opt-missing" class="input">
                     <option value="keep">保留缺失值 (keep)</option>
                     <option value="drop_rows">删除含缺失值的行 (drop_rows)</option>
@@ -193,6 +199,22 @@
                 <div class="form-group" id="fill-value-group" style="display: none;">
                   <label for="opt-fill-value">自定义填充值</label>
                   <input type="text" id="opt-fill-value" class="input" placeholder="例如：0 或 N/A" />
+                </div>
+                <div class="form-group">
+                  <label for="opt-outlier-action">异常值处理（数值列）</label>
+                  <select id="opt-outlier-action" class="input">
+                    <option value="none" selected>不处理 (none)</option>
+                    <option value="clip">按上下界截断 (clip / Winsorize)</option>
+                    <option value="drop">剔除含异常值的行 (drop)</option>
+                  </select>
+                </div>
+                <div class="form-group" id="outlier-method-group" style="display: none;">
+                  <label for="opt-outlier-method">异常判定算法</label>
+                  <select id="opt-outlier-method" class="input">
+                    <option value="iqr" selected>IQR (1.5)</option>
+                    <option value="zscore">Z-score (3.0)</option>
+                    <option value="modified_zscore">Modified Z-score (3.5)</option>
+                  </select>
                 </div>
               </div>
 
@@ -213,6 +235,13 @@
             </div>
             <div id="clean-result-body"></div>
           </div>
+
+          <div class="card" id="clean-history-card" style="display: none;">
+            <div class="card-header">
+              <h3>清洗历史记录</h3>
+            </div>
+            <div id="clean-history-list" class="history-list"></div>
+          </div>
         </div>
 
         <!-- Tab: Summary -->
@@ -224,6 +253,86 @@
               <span class="muted small">蓝色正相关 · 红色负相关</span>
             </div>
             <div id="corr-heatmap" class="heatmap-wrap"></div>
+          </div>
+        </div>
+
+        <!-- Tab: Explore (Group By & Timeseries) -->
+        <div class="tab-panel" id="panel-explore">
+          <div class="card">
+            <div class="card-header">
+              <h3>分组聚合分析（Group By）</h3>
+            </div>
+            <form id="groupby-form" class="form-grid">
+              <div class="form-group">
+                <label for="gb-col">分组列</label>
+                <select id="gb-col" class="input"></select>
+              </div>
+              <div class="form-group">
+                <label for="gb-metric">统计数值列</label>
+                <select id="gb-metric" class="input"></select>
+              </div>
+              <div class="form-group">
+                <label for="gb-agg">聚合函数</label>
+                <select id="gb-agg" class="input">
+                  <option value="sum" selected>求和 (sum)</option>
+                  <option value="mean">均值 (mean)</option>
+                  <option value="median">中位数 (median)</option>
+                  <option value="max">最大值 (max)</option>
+                  <option value="min">最小值 (min)</option>
+                  <option value="count">计数 (count)</option>
+                </select>
+              </div>
+              <div class="form-group" style="justify-content: flex-end;">
+                <button type="submit" class="btn btn-primary">生成分组分析</button>
+              </div>
+            </form>
+            <div id="groupby-result" style="display: none; margin-top: 14px;">
+              <div id="groupby-chart" class="chart-wrap"></div>
+              <div class="table-wrap" style="margin-top: 10px;">
+                <table id="groupby-table">
+                  <thead><tr><th>分组</th><th>聚合值</th><th>行数</th><th>占比</th></tr></thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>时间序列趋势（Timeseries）</h3>
+            </div>
+            <form id="timeseries-form" class="form-grid">
+              <div class="form-group">
+                <label for="ts-date">日期列</label>
+                <select id="ts-date" class="input"></select>
+              </div>
+              <div class="form-group">
+                <label for="ts-metric">指标数值列</label>
+                <select id="ts-metric" class="input"></select>
+              </div>
+              <div class="form-group">
+                <label for="ts-granularity">时间粒度</label>
+                <select id="ts-granularity" class="input">
+                  <option value="day" selected>按日 (day)</option>
+                  <option value="week">按周 (week)</option>
+                  <option value="month">按月 (month)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="ts-agg">聚合函数</label>
+                <select id="ts-agg" class="input">
+                  <option value="sum" selected>求和 (sum)</option>
+                  <option value="mean">均值 (mean)</option>
+                  <option value="count">计数 (count)</option>
+                </select>
+              </div>
+              <div class="form-group" style="justify-content: flex-end;">
+                <button type="submit" class="btn btn-primary">绘制趋势图</button>
+              </div>
+            </form>
+            <div id="timeseries-result" style="display: none; margin-top: 14px;">
+              <div id="timeseries-chart" class="chart-wrap"></div>
+            </div>
           </div>
         </div>
 

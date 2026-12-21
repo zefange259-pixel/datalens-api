@@ -17,6 +17,9 @@ MissingStrategy = Literal[
 AnomalyMethod = Literal["iqr", "zscore", "modified_zscore"]
 ExportFormat = Literal["csv", "json", "markdown", "html"]
 ColumnType = Literal["numeric", "boolean", "datetime", "categorical", "empty"]
+AggFunc = Literal["sum", "mean", "median", "min", "max", "count"]
+TimeGranularity = Literal["day", "week", "month"]
+OutlierAction = Literal["none", "drop", "clip"]
 
 
 class ColumnInfo(BaseModel):
@@ -41,6 +44,9 @@ class DatasetMeta(BaseModel):
 
 
 class DatasetDetailResponse(DatasetMeta):
+    total_filtered: int = 0
+    offset: int = 0
+    limit: int = 10
     preview: list[dict[str, Any]]
 
 
@@ -55,6 +61,10 @@ class CleanRequest(BaseModel):
     drop_empty_rows: bool = True
     missing_strategy: MissingStrategy = "keep"
     fill_value: str | None = None
+    column_strategies: dict[str, MissingStrategy] = Field(default_factory=dict)
+    outlier_action: OutlierAction = "none"
+    outlier_method: AnomalyMethod = "iqr"
+    outlier_threshold: float | None = Field(default=None, gt=0)
     columns_to_drop: list[str] = Field(default_factory=list)
     save_as_new: bool = False
 
@@ -73,6 +83,7 @@ class CleanReport(BaseModel):
     columns_dropped: list[str]
     missing_values_filled: int
     missing_rows_dropped: int
+    outliers_handled: int = 0
     dataset: DatasetMeta
 
 
@@ -170,6 +181,51 @@ class AnomalyResponse(BaseModel):
     truncated: bool = False
     column_summaries: list[ColumnAnomalySummary]
     anomalies: list[AnomalyRecord]
+
+
+class GroupByRequest(BaseModel):
+    group_by: str
+    metric_column: str
+    agg: AggFunc = "sum"
+    limit: int = Field(default=20, ge=1, le=200)
+
+
+class GroupByBucket(BaseModel):
+    group: str
+    value: float
+    row_count: int
+    pct_of_total: float
+
+
+class GroupByResponse(BaseModel):
+    dataset_id: str
+    group_by: str
+    metric_column: str
+    agg: AggFunc
+    total_groups: int
+    buckets: list[GroupByBucket]
+
+
+class TimeseriesRequest(BaseModel):
+    date_column: str
+    metric_column: str
+    agg: AggFunc = "sum"
+    granularity: TimeGranularity = "day"
+
+
+class TimeseriesPoint(BaseModel):
+    period: str
+    value: float
+    row_count: int
+
+
+class TimeseriesResponse(BaseModel):
+    dataset_id: str
+    date_column: str
+    metric_column: str
+    agg: AggFunc
+    granularity: TimeGranularity
+    points: list[TimeseriesPoint]
 
 
 class HealthResponse(BaseModel):

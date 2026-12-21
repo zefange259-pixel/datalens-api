@@ -5,6 +5,10 @@
     activeDetail: null,
     activeSummary: null,
     activeAnomalies: null,
+    previewOffset: 0,
+    previewSortBy: null,
+    previewSortDir: "asc",
+    searchTimer: null,
   };
 
   const $ = (sel) => document.querySelector(sel);
@@ -87,18 +91,39 @@
     });
   }
 
+  async function fetchPreviewPage() {
+    if (!state.activeId) return null;
+    const limit = Number($("#preview-limit").value || 25);
+    const search = ($("#preview-search").value || "").trim();
+    const params = new URLSearchParams({
+      offset: String(state.previewOffset),
+      limit: String(limit),
+    });
+    if (search) params.set("search", search);
+    if (state.previewSortBy) {
+      params.set("sort_by", state.previewSortBy);
+      params.set("sort_dir", state.previewSortDir);
+    }
+    const detail = await api(`/api/v1/datasets/${state.activeId}?${params.toString()}`);
+    state.activeDetail = detail;
+    renderPreviewTable(detail.columns.map((c) => c.name), detail);
+    return detail;
+  }
+
   async function selectDataset(datasetId) {
     state.activeId = datasetId;
     state.activeAnomalies = null;
+    state.previewOffset = 0;
+    state.previewSortBy = null;
+    state.previewSortDir = "asc";
+    $("#preview-search").value = "";
     renderDatasetList();
 
-    const limit = Number($("#preview-limit").value || 25);
     try {
       const [detail, summary] = await Promise.all([
-        api(`/api/v1/datasets/${datasetId}?limit=${limit}`),
+        fetchPreviewPage(),
         api(`/api/v1/datasets/${datasetId}/summary`),
       ]);
-      state.activeDetail = detail;
       state.activeSummary = summary;
 
       $("#welcome-panel").style.display = "none";
@@ -114,12 +139,16 @@
       $("#kpi-missing").textContent = `${summary.missing_pct}%`;
 
       renderSchemaTable(detail.columns);
-      renderPreviewTable(detail.columns.map((c) => c.name), detail.preview);
       renderCleanControls(detail.columns);
+      renderCleaningHistory(detail.cleaning_history || []);
       renderSummary(summary);
+      renderExploreControls(detail.columns);
       renderAnomalyControls(detail.columns);
+
       $("#anomaly-results").style.display = "none";
       $("#clean-result-card").style.display = "none";
+      $("#groupby-result").style.display = "none";
+      $("#timeseries-result").style.display = "none";
     } catch (err) {
       toast(`加载数据集失败: ${err.message}`, "error");
     }
@@ -167,19 +196,47 @@
       .join("");
   }
 
-  function renderPreviewTable(headers, rows) {
-    const q = ($("#preview-search").value || "").trim().toLowerCase();
-    const filtered = q
-      ? rows.filter((r) => headers.some((h) => String(r[h] ?? "").toLowerCase().includes(q)))
-      : rows;
+  function renderPreviewTable(headers, detail) {
+    const rows = detail.preview || [];
+    const total = detail.total_filtered ?? rows.length;
+    const limit = detail.limit || 25;
+    const offset = detail.offset || 0;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const currentPage = Math.floor(offset / limit) + 1;
 
-    $("#preview-table thead").innerHTML = `<tr>${headers.map((h) => `<th>${esc(h)}</th>`).join("")}</tr>`;
+    $("#preview-total-label").textContent = `(共 ${total} 条匹配)`;
+    $("#page-indicator").textContent = `第 ${currentPage} / ${totalPages} 页`;
+    $("#btn-prev-page").disabled = offset <= 0;
+    $("#btn-next-page").disabled = offset + limit >= total;
+
+    $("#preview-table thead").innerHTML = `<tr>${headers
+      .map((h) => {
+        const arrow =
+          state.previewSortBy === h ? (state.previewSortDir === "asc" ? " ▲" : " ▼") : "";
+        return `<th class="sortable" data-col="${esc(h)}">${esc(h)}${arrow}</th>`;
+      })
+      .join("")}</tr>`;
+
+    $("#preview-table thead th.sortable").forEach((th) => {
+      th.addEventListener("click", () => {
+        const col = th.dataset.col;
+        if (state.previewSortBy === col) {
+          state.previewSortDir = state.previewSortDir === "asc" ? "desc" : "asc";
+        } else {
+          state.previewSortBy = col;
+          state.previewSortDir = "asc";
+        }
+        state.previewOffset = 0;
+        fetchPreviewPage().catch((err) => toast(`排序失败: ${err.message}`, "error"));
+      });
+    });
+
     const tbody = $("#preview-table tbody");
-    if (filtered.length === 0) {
+    if (rows.length === 0) {
       tbody.innerHTML = `<tr><td colspan="${headers.length}" class="cell-null">无匹配记录</td></tr>`;
       return;
     }
-    tbody.innerHTML = filtered
+    tbody.innerHTML = rows
       .map(
         (r) =>
           `<tr>${headers
@@ -195,7 +252,7 @@
       .join("");
   }
 
-  /* ---- Clean ---- */
+  /* ---- Clean & History ---- */
   function renderCleanControls(columns) {
     $("#drop-cols-container").innerHTML = columns
       .map(
@@ -205,6 +262,31 @@
         <span>${esc(c.name)}</span>
       </label>`
       )
+      .join("");
+  }
+
+  function renderCleaningHistory(history) {
+    const card = $("#clean-history-card");
+    const list = $("#clean-history-list");
+    if (!history || history.length === 0) {
+      card.style.display = "none";
+      return;
+    }
+    card.style.display = "block";
+    list.innerHTML = history
+      .slice()
+      .reverse()
+      .map((item, idx) => {
+        const stepNo = history.length - idx;
+        const opt = item.options || {};
+        return `
+        <div class="history-item">
+          <strong>第 ${stepNo} 次清洗</strong> · 行数 ${item.rows_before} → ${item.rows_after} · 缺失策略：<code>${esc(opt.missing_strategy || "keep")}</code>
+          <div class="muted small">
+            去空白 ${item.whitespace_trimmed_cells || 0} ｜ 删空行 ${item.empty_rows_removed || 0} ｜ 删重复 ${item.duplicates_removed || 0} ｜ 填缺失 ${item.missing_values_filled || 0} ｜ 异常值处理 ${item.outliers_handled || 0}
+          </div>
+        </div>`;
+      })
       .join("");
   }
 
@@ -218,6 +300,8 @@
       save_as_new: $("#opt-save-new").checked,
       missing_strategy: $("#opt-missing").value,
       fill_value: $("#opt-missing").value === "fill_value" ? $("#opt-fill-value").value : null,
+      outlier_action: $("#opt-outlier-action").value,
+      outlier_method: $("#opt-outlier-method").value,
       columns_to_drop: $$(".drop-col-cb:checked").map((cb) => cb.value),
     };
     try {
@@ -238,6 +322,7 @@
           <div class="delta-box"><div class="k">删除空行</div><div class="v">${report.empty_rows_removed}</div></div>
           <div class="delta-box"><div class="k">删除重复行</div><div class="v">${report.duplicates_removed}</div></div>
           <div class="delta-box"><div class="k">填充缺失值</div><div class="v">${report.missing_values_filled}</div></div>
+          <div class="delta-box"><div class="k">处理异常值</div><div class="v">${report.outliers_handled || 0}</div></div>
         </div>
         <p class="muted small" style="margin-top:10px;">
           目标数据集 ID：<code>${esc(report.dataset_id)}</code>（${report.saved_as_new ? "已另存为新数据集" : "已覆盖原数据集"}）
@@ -358,6 +443,117 @@
     renderHeatmap(summary.correlations);
   }
 
+  /* ---- Explore (Group By & Timeseries) ---- */
+  function renderExploreControls(columns) {
+    const catCols = columns.filter((c) => c.inferred_type === "categorical" || c.inferred_type === "boolean");
+    const numCols = columns.filter((c) => c.inferred_type === "numeric");
+    const dtCols = columns.filter((c) => c.inferred_type === "datetime");
+
+    const gbList = catCols.length ? catCols : columns;
+    $("#gb-col").innerHTML = gbList.map((c) => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join("");
+    $("#gb-metric").innerHTML = numCols.map((c) => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join("");
+
+    const tsDateList = dtCols.length ? dtCols : columns;
+    $("#ts-date").innerHTML = tsDateList.map((c) => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join("");
+    $("#ts-metric").innerHTML = numCols.map((c) => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join("");
+  }
+
+  async function runGroupBy(e) {
+    e.preventDefault();
+    if (!state.activeId) return;
+    const payload = {
+      group_by: $("#gb-col").value,
+      metric_column: $("#gb-metric").value,
+      agg: $("#gb-agg").value,
+      limit: 20,
+    };
+    try {
+      const data = await api(`/api/v1/datasets/${state.activeId}/groupby`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      $("#groupby-result").style.display = "block";
+      const maxVal = Math.max(...data.buckets.map((b) => Math.abs(b.value)), 1);
+      const rowH = 26, w = 680, labelW = 150, countW = 120;
+      const barMaxW = w - labelW - countW;
+      const h = Math.max(40, data.buckets.length * rowH + 10);
+      const bars = data.buckets
+        .map((b, i) => {
+          const y = i * rowH + 6;
+          const bw = Math.max(4, (Math.abs(b.value) / maxVal) * barMaxW);
+          const lbl = b.group.length > 20 ? b.group.slice(0, 19) + "…" : b.group;
+          return `
+            <text x="0" y="${y + 15}" font-size="12" fill="#334155"><title>${esc(b.group)}</title>${esc(lbl)}</text>
+            <rect x="${labelW}" y="${y + 3}" width="${bw}" height="16" rx="4" fill="#2563eb" />
+            <text x="${labelW + bw + 8}" y="${y + 15}" font-size="11" fill="#475569">${b.value} (${b.row_count} 行)</text>`;
+        })
+        .join("");
+      $("#groupby-chart").innerHTML = `<svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}">${bars}</svg>`;
+      $("#groupby-table tbody").innerHTML = data.buckets
+        .map(
+          (b) => `<tr><td>${esc(b.group)}</td><td><strong>${b.value}</strong></td><td>${b.row_count}</td><td>${b.pct_of_total ? b.pct_of_total + "%" : "-"}</td></tr>`
+        )
+        .join("");
+    } catch (err) {
+      toast(`分组分析失败: ${err.message}`, "error");
+    }
+  }
+
+  async function runTimeseries(e) {
+    e.preventDefault();
+    if (!state.activeId) return;
+    const payload = {
+      date_column: $("#ts-date").value,
+      metric_column: $("#ts-metric").value,
+      granularity: $("#ts-granularity").value,
+      agg: $("#ts-agg").value,
+    };
+    try {
+      const data = await api(`/api/v1/datasets/${state.activeId}/timeseries`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      $("#timeseries-result").style.display = "block";
+      const pts = data.points || [];
+      if (pts.length === 0) {
+        $("#timeseries-chart").innerHTML = `<div class="muted small">未解析到有效日期数据，请确认选择的日期列。</div>`;
+        return;
+      }
+      const w = 720, h = 220, padL = 62, padR = 20, padT = 18, padB = 34;
+      const minV = Math.min(...pts.map((p) => p.value));
+      const maxV = Math.max(...pts.map((p) => p.value));
+      const spanV = maxV - minV || 1;
+      const x = (i) => padL + (i / Math.max(pts.length - 1, 1)) * (w - padL - padR);
+      const y = (v) => padT + (1 - (v - minV) / spanV) * (h - padT - padB);
+      const pathD = pts.map((p, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(p.value).toFixed(1)}`).join(" ");
+      const areaD = `${pathD} L${x(pts.length - 1).toFixed(1)},${(h - padB).toFixed(1)} L${padL},${(h - padB).toFixed(1)} Z`;
+      const dots = pts
+        .map(
+          (p, i) =>
+            `<circle cx="${x(i).toFixed(1)}" cy="${y(p.value).toFixed(1)}" r="3.5" fill="#2563eb"><title>${esc(p.period)}: ${p.value} (${p.row_count} 行)</title></circle>`
+        )
+        .join("");
+      const firstLbl = pts[0].period;
+      const lastLbl = pts[pts.length - 1].period;
+      $("#timeseries-chart").innerHTML = `
+        <svg viewBox="0 0 ${w} ${h}" width="100%" height="${h}">
+          <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${h - padB}" stroke="#cbd5e1" />
+          <line x1="${padL}" y1="${h - padB}" x2="${w - padR}" y2="${h - padB}" stroke="#cbd5e1" />
+          <path d="${areaD}" fill="rgba(37, 99, 235, 0.10)" />
+          <path d="${pathD}" fill="none" stroke="#2563eb" stroke-width="2" />
+          ${dots}
+          <text x="${padL - 8}" y="${padT + 4}" font-size="10" fill="#64748b" text-anchor="end">${maxV.toFixed(1)}</text>
+          <text x="${padL - 8}" y="${h - padB + 4}" font-size="10" fill="#64748b" text-anchor="end">${minV.toFixed(1)}</text>
+          <text x="${padL}" y="${h - 10}" font-size="10" fill="#64748b">${esc(firstLbl)}</text>
+          <text x="${w - padR}" y="${h - 10}" font-size="10" fill="#64748b" text-anchor="end">${esc(lastLbl)}</text>
+        </svg>`;
+    } catch (err) {
+      toast(`趋势图绘制失败: ${err.message}`, "error");
+    }
+  }
+
   /* ---- Anomalies ---- */
   function renderAnomalyControls(columns) {
     const sel = $("#anom-column");
@@ -424,7 +620,6 @@
         .join("");
     }
 
-    // Scatter plot for the first column with anomalies (or selected column)
     const chartCard = $("#anomaly-chart-card");
     const targetCol =
       $("#anom-column").value ||
@@ -434,7 +629,7 @@
       return;
     }
 
-    const detail = await api(`/api/v1/datasets/${state.activeId}?limit=200`);
+    const detail = await api(`/api/v1/datasets/${state.activeId}?limit=500`);
     const points = detail.preview
       .map((row, idx) => ({ idx, val: parseFloat(String(row[targetCol] ?? "").replace(/,/g, "")) }))
       .filter((p) => Number.isFinite(p.val));
@@ -487,7 +682,6 @@
 
   /* ---- Event Bindings ---- */
   function bindEvents() {
-    // Tabs
     $$(".tab").forEach((btn) => {
       btn.addEventListener("click", () => {
         $$(".tab").forEach((t) => t.classList.remove("active"));
@@ -497,7 +691,6 @@
       });
     });
 
-    // File upload & drag/drop
     const fileInput = $("#file-input");
     fileInput.addEventListener("change", () => {
       if (fileInput.files[0]) {
@@ -534,23 +727,41 @@
     });
 
     $("#preview-search").addEventListener("input", () => {
-      if (state.activeDetail) {
-        renderPreviewTable(
-          state.activeDetail.columns.map((c) => c.name),
-          state.activeDetail.preview
-        );
-      }
+      clearTimeout(state.searchTimer);
+      state.searchTimer = setTimeout(() => {
+        state.previewOffset = 0;
+        fetchPreviewPage().catch((err) => toast(`检索失败: ${err.message}`, "error"));
+      }, 220);
     });
 
     $("#preview-limit").addEventListener("change", () => {
-      if (state.activeId) selectDataset(state.activeId);
+      state.previewOffset = 0;
+      fetchPreviewPage().catch((err) => toast(`加载失败: ${err.message}`, "error"));
+    });
+
+    $("#btn-prev-page").addEventListener("click", () => {
+      const limit = Number($("#preview-limit").value || 25);
+      state.previewOffset = Math.max(0, state.previewOffset - limit);
+      fetchPreviewPage().catch((err) => toast(`翻页失败: ${err.message}`, "error"));
+    });
+
+    $("#btn-next-page").addEventListener("click", () => {
+      const limit = Number($("#preview-limit").value || 25);
+      state.previewOffset += limit;
+      fetchPreviewPage().catch((err) => toast(`翻页失败: ${err.message}`, "error"));
     });
 
     $("#opt-missing").addEventListener("change", (e) => {
       $("#fill-value-group").style.display = e.target.value === "fill_value" ? "flex" : "none";
     });
 
+    $("#opt-outlier-action").addEventListener("change", (e) => {
+      $("#outlier-method-group").style.display = e.target.value === "none" ? "none" : "flex";
+    });
+
     $("#clean-form").addEventListener("submit", runClean);
+    $("#groupby-form").addEventListener("submit", runGroupBy);
+    $("#timeseries-form").addEventListener("submit", runTimeseries);
     $("#anomaly-form").addEventListener("submit", runAnomalyDetection);
 
     $$("[data-export]").forEach((btn) => {

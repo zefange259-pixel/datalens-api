@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+import hmac
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from app.analyzer import summarize_dataset
+from app.analyzer import compute_groupby, compute_timeseries, summarize_dataset
 from app.anomaly import detect_anomalies
 from app.cleaner import clean_dataset
 from app.config import settings
@@ -25,10 +26,14 @@ from app.models import (
     DatasetListResponse,
     DatasetMeta,
     ExportFormat,
+    GroupByRequest,
+    GroupByResponse,
     HealthResponse,
     SummaryResponse,
+    TimeseriesRequest,
+    TimeseriesResponse,
 )
-from app.parser import ParseError, parse_file
+from app.parser import ParseError, parse_file, to_float
 from app.storage import DatasetNotFoundError, store
 
 app = FastAPI(
@@ -36,22 +41,31 @@ app = FastAPI(
     version=settings.app_version,
     description=(
         "A lightweight FastAPI service for uploading CSV/TSV/XLSX datasets, "
-        "automatic cleaning, statistical profiling, anomaly detection, and "
-        "multi-format report export."
+        "automatic cleaning, statistical profiling, group-by & time-series analysis, "
+        "anomaly detection, and multi-format report export."
     ),
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=settings.cors_origin_list,
+    allow_credentials=settings.cors_origin_list != ["*"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+def verify_api_key(
+    x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
+) -> None:
+    """Optional API key guard; enabled only when DATALENS_API_KEY is configured."""
+    if not settings.api_key:
+        return
+    if not x_api_key or not hmac.compare_digest(x_api_key, settings.api_key):
+        raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key header.")
 
 
 def _safe_filename(name: str) -> str:
@@ -86,7 +100,13 @@ def health() -> HealthResponse:
     )
 
 
-@app.post("/api/v1/datasets/upload", response_model=DatasetMeta, status_code=201, tags=["Datasets"])
+@app.post(
+    "/api/v1/datasets/upload",
+    response_model=DatasetMeta,
+    status_code=201,
+    tags=["Datasets"],
+    dependencies=[Depends(verify_api_key)],
+)
 async def upload_dataset(
     file: Annotated[UploadFile, File(description="CSV, TSV, or XLSX file")],
     sheet: Annotated[str | None, Query(description="Optional sheet name for .xlsx files")] = None,
@@ -116,7 +136,13 @@ async def upload_dataset(
     )
 
 
-@app.post("/api/v1/datasets/load-sample", response_model=DatasetMeta, status_code=201, tags=["Datasets"])
+@app.post(
+    "/api/v1/datasets/load-sample",
+    response_model=DatasetMeta,
+    status_code=201,
+    tags=["Datasets"],
+    dependencies=[Depends(verify_api_key)],
+)
 def load_sample_dataset() -> DatasetMeta:
     """Load the built-in sales sample dataset for instant exploration."""
     sample_path = settings.samples_dir / "sales_sample.csv"
@@ -131,31 +157,80 @@ def load_sample_dataset() -> DatasetMeta:
     )
 
 
-@app.get("/api/v1/datasets", response_model=DatasetListResponse, tags=["Datasets"])
+@app.get(
+    "/api/v1/datasets",
+    response_model=DatasetListResponse,
+    tags=["Datasets"],
+    dependencies=[Depends(verify_api_key)],
+)
 def list_datasets() -> DatasetListResponse:
     """List all stored datasets."""
     items = store.list_all()
     return DatasetListResponse(total=len(items), datasets=items)
 
 
-@app.get("/api/v1/datasets/{dataset_id}", response_model=DatasetDetailResponse, tags=["Datasets"])
+@app.get(
+    "/api/v1/datasets/{dataset_id}",
+    response_model=DatasetDetailResponse,
+    tags=["Datasets"],
+    dependencies=[Depends(verify_api_key)],
+)
 def get_dataset(
     dataset_id: str,
-    limit: Annotated[int, Query(ge=0, le=200, description="Number of preview rows")] = settings.preview_default_rows,
+    offset: Annotated[int, Query(ge=0, description="Starting row offset")] = 0,
+    limit: Annotated[int, Query(ge=0, le=500, description="Number of preview rows")] = settings.preview_default_rows,
+    search: Annotated[str | None, Query(description="Full-dataset case-insensitive search")] = None,
+    sort_by: Annotated[str | None, Query(description="Column name to sort by")] = None,
+    sort_dir: Annotated[Literal["asc", "desc"], Query(description="Sort direction")] = "asc",
 ) -> DatasetDetailResponse:
-    """Fetch dataset metadata and preview rows."""
+    """Fetch dataset metadata and paginated/filtered/sorted preview rows."""
     try:
-        meta, _, rows = store.load(dataset_id)
+        meta, headers, rows = store.load(dataset_id)
     except DatasetNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    filtered = rows
+    if search and search.strip():
+        needle = search.strip().lower()
+        filtered = [
+            r for r in rows if any(needle in str(r.get(h, "")).lower() for h in headers)
+        ]
+
+    if sort_by and sort_by in headers:
+        reverse = sort_dir == "desc"
+
+        def _sort_key(row: dict[str, str]) -> tuple[int, float | str]:
+            raw = row.get(sort_by, "")
+            num = to_float(raw)
+            if num is not None:
+                return (0, num)
+            return (1, str(raw).lower())
+
+        # Keep numeric values grouped consistently; fall back to string comparison when mixed
+        sample_nums = sum(1 for r in filtered if to_float(r.get(sort_by, "")) is not None)
+        if sample_nums == len(filtered) and len(filtered) > 0:
+            filtered = sorted(filtered, key=lambda r: to_float(r.get(sort_by, "")) or 0.0, reverse=reverse)
+        else:
+            filtered = sorted(filtered, key=lambda r: str(r.get(sort_by, "")).lower(), reverse=reverse)
+
+    total_filtered = len(filtered)
+    sliced = filtered[offset : offset + limit] if limit > 0 else []
+
     return DatasetDetailResponse(
         **meta.model_dump(),
-        preview=rows[:limit],
+        total_filtered=total_filtered,
+        offset=offset,
+        limit=limit,
+        preview=sliced,
     )
 
 
-@app.delete("/api/v1/datasets/{dataset_id}", status_code=204, tags=["Datasets"])
+@app.delete(
+    "/api/v1/datasets/{dataset_id}",
+    status_code=204,
+    tags=["Datasets"],
+    dependencies=[Depends(verify_api_key)],
+)
 def delete_dataset(dataset_id: str) -> Response:
     """Delete a dataset by ID."""
     try:
@@ -165,9 +240,14 @@ def delete_dataset(dataset_id: str) -> Response:
     return Response(status_code=204)
 
 
-@app.post("/api/v1/datasets/{dataset_id}/clean", response_model=CleanReport, tags=["Analysis"])
+@app.post(
+    "/api/v1/datasets/{dataset_id}/clean",
+    response_model=CleanReport,
+    tags=["Analysis"],
+    dependencies=[Depends(verify_api_key)],
+)
 def clean_dataset_endpoint(dataset_id: str, request: CleanRequest) -> CleanReport:
-    """Clean a dataset (whitespace, empty rows, duplicates, missing values, column drop)."""
+    """Clean a dataset (whitespace, empty rows, duplicates, missing values, outliers, column drop)."""
     try:
         meta, headers, rows = store.load(dataset_id)
     except DatasetNotFoundError as exc:
@@ -208,11 +288,17 @@ def clean_dataset_endpoint(dataset_id: str, request: CleanRequest) -> CleanRepor
         columns_dropped=metrics["columns_dropped"],
         missing_values_filled=metrics["missing_values_filled"],
         missing_rows_dropped=metrics["missing_rows_dropped"],
+        outliers_handled=metrics["outliers_handled"],
         dataset=new_meta,
     )
 
 
-@app.get("/api/v1/datasets/{dataset_id}/summary", response_model=SummaryResponse, tags=["Analysis"])
+@app.get(
+    "/api/v1/datasets/{dataset_id}/summary",
+    response_model=SummaryResponse,
+    tags=["Analysis"],
+    dependencies=[Depends(verify_api_key)],
+)
 def dataset_summary(dataset_id: str) -> SummaryResponse:
     """Generate statistical summary and Pearson correlation matrix."""
     try:
@@ -223,7 +309,12 @@ def dataset_summary(dataset_id: str) -> SummaryResponse:
     return summarize_dataset(dataset_id, meta.filename, headers, rows)
 
 
-@app.post("/api/v1/datasets/{dataset_id}/anomalies", response_model=AnomalyResponse, tags=["Analysis"])
+@app.post(
+    "/api/v1/datasets/{dataset_id}/anomalies",
+    response_model=AnomalyResponse,
+    tags=["Analysis"],
+    dependencies=[Depends(verify_api_key)],
+)
 def dataset_anomalies(dataset_id: str, request: AnomalyRequest) -> AnomalyResponse:
     """Detect numeric anomalies using IQR, Z-score, or Modified Z-score."""
     try:
@@ -234,7 +325,49 @@ def dataset_anomalies(dataset_id: str, request: AnomalyRequest) -> AnomalyRespon
     return detect_anomalies(dataset_id, headers, rows, request)
 
 
-@app.get("/api/v1/datasets/{dataset_id}/export", tags=["Export"])
+@app.post(
+    "/api/v1/datasets/{dataset_id}/groupby",
+    response_model=GroupByResponse,
+    tags=["Analysis"],
+    dependencies=[Depends(verify_api_key)],
+)
+def dataset_groupby(dataset_id: str, request: GroupByRequest) -> GroupByResponse:
+    """Group rows by a column and aggregate a numeric metric."""
+    try:
+        _, headers, rows = store.load(dataset_id)
+    except DatasetNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    try:
+        return compute_groupby(dataset_id, headers, rows, request)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post(
+    "/api/v1/datasets/{dataset_id}/timeseries",
+    response_model=TimeseriesResponse,
+    tags=["Analysis"],
+    dependencies=[Depends(verify_api_key)],
+)
+def dataset_timeseries(dataset_id: str, request: TimeseriesRequest) -> TimeseriesResponse:
+    """Aggregate a numeric metric over a datetime column by day/week/month."""
+    try:
+        _, headers, rows = store.load(dataset_id)
+    except DatasetNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    try:
+        return compute_timeseries(dataset_id, headers, rows, request)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get(
+    "/api/v1/datasets/{dataset_id}/export",
+    tags=["Export"],
+    dependencies=[Depends(verify_api_key)],
+)
 def export_dataset_report(
     dataset_id: str,
     format: Annotated[ExportFormat, Query(description="Export format")] = "json",
@@ -278,7 +411,7 @@ def export_dataset_report(
             headers={"Content-Disposition": f'attachment; filename="{stem}_report.md"'},
         )
 
-    content = export_html(summary, anomalies)
+    content = export_html(summary, anomalies, rows=rows)
     return Response(
         content=content,
         media_type="text/html; charset=utf-8",

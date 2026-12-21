@@ -270,15 +270,17 @@
   function barChartSvg(topValues) {
     if (!topValues || topValues.length === 0) return "";
     const maxCount = Math.max(...topValues.map((v) => v.count), 1);
-    const rowH = 22, w = 320, h = topValues.length * rowH + 6;
-    const labelW = 100, barMaxW = 155;
+    const maxLabelLen = Math.max(...topValues.map((v) => Math.min(v.value.length, 22)), 6);
+    const labelW = Math.min(155, Math.max(92, maxLabelLen * 7.2 + 10));
+    const rowH = 22, w = 360, countW = 68, h = topValues.length * rowH + 6;
+    const barMaxW = Math.max(80, w - labelW - countW);
     const bars = topValues
       .map((item, i) => {
         const y = i * rowH + 4;
         const bw = Math.max(4, (item.count / maxCount) * barMaxW);
-        const label = item.value.length > 13 ? item.value.slice(0, 12) + "…" : item.value;
+        const label = item.value.length > 22 ? item.value.slice(0, 21) + "…" : item.value;
         return `
-          <text x="0" y="${y + 13}" font-size="11" fill="#334155">${esc(label)}</text>
+          <text x="0" y="${y + 13}" font-size="11" fill="#334155"><title>${esc(item.value)}</title>${esc(label)}</text>
           <rect x="${labelW}" y="${y + 2}" width="${bw}" height="14" rx="3" fill="#6366f1" />
           <text x="${labelW + bw + 6}" y="${y + 13}" font-size="10" fill="#64748b">${item.count} (${item.pct}%)</text>`;
       })
